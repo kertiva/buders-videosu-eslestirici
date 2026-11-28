@@ -117,7 +117,7 @@ def pdf_kucult(pdf_baytlari):
         return pdf_baytlari
 
 
-def api_ile_analiz(pdf_baytlari, ders, ekstra=None):
+def api_ile_analiz(pdf_baytlari, ders, ekstra=None, anahtar=None):
     """PDF + dersin video listesini modele gonderir (dusunme duzeyi sabit: medium); PDF KOSU_SAYISI kez paralel calistirilir ve
     birlestirilir (bkz. eslestirme.birlestir). Model, hesaptaki en ucuz uygun modeldir (luna -> sol -> astra); 404 verirse sonrakine gecilir.
     Birden fazla PDF ayni anda islenebildigi icin bu fonksiyon arayuze (st.*) ve stdout'a dokunmaz.
@@ -130,9 +130,9 @@ def api_ile_analiz(pdf_baytlari, ders, ekstra=None):
     sayfa_metinleri = eslestirme.pdf_sayfa_metinleri(yol)
     son_hata = "model bulunamadi (404)"
     try:
-        for model, _, model_uyari in eslestirme.model_sirasi():
+        for model, _, model_uyari in eslestirme.model_sirasi(anahtar):
             try:
-                r = eslestirme.cok_kosu(yol, istem, videolar, model, DUSUNME_DUZEYI, KOSU_SAYISI, sayfa_metinleri)
+                r = eslestirme.cok_kosu(yol, istem, videolar, model, DUSUNME_DUZEYI, KOSU_SAYISI, sayfa_metinleri, anahtar)
             except SystemExit as e:
                 son_hata = str(e.code)
                 print(f"Analiz hatasi ({model}): {son_hata}", file=sys.stderr)
@@ -451,18 +451,18 @@ def hata_aciklamasi(metin):
     """API/analiz hatasini kullaniciya anlasilir bir cumleye cevirir."""
     m = str(metin or "")
     if "401" in m:
-        return "OpenAI anahtarı geçersiz görünüyor. `openai_anahtar.txt` dosyasındaki anahtarı kontrol edip siteyi yeniden başlatın."
+        return "OpenAI anahtarı geçersiz görünüyor. Girdiğiniz anahtarı kontrol edin."
     if "429" in m:
         return "OpenAI kota ya da bakiye sınırına takıldı. platform.openai.com adresinden bakiyenizi ve limitlerinizi kontrol edin."
     if "404" in m:
         return ("Kullanılabilir model bulunamadı. `.streamlit/secrets.toml` dosyasına MODEL = \"model-adı\" yazarak "
                 "hesabınızdaki bir modeli seçebilirsiniz.")
     if "anahtari bulunamadi" in m:
-        return "OpenAI anahtarı bulunamadı. `openai_anahtar.txt` dosyasına anahtarınızı yapıştırıp siteyi yeniden başlatın."
+        return "OpenAI anahtarı bulunamadı. Yukarıdaki kutuya anahtarınızı girin."
     return "Analiz yapılamadı. Lütfen biraz sonra tekrar deneyin."
 
 
-def pdf_hesapla(ad, pdf_baytlari, ders, ekstra):
+def pdf_hesapla(ad, pdf_baytlari, ders, ekstra, anahtar=None):
     """Tek PDF icin tum adimlar: sinir kontrolu, gerekirse kucultme, 3 tarama, kayit. Arayuze (st.*) dokunmaz: ayri thread'de
     (birden fazla PDF ayni anda) calisir. Donus: sonuc sozlugu ({ad, ders, cikti, uyari} ya da {ad, hata})."""
     hata = engel_var_mi(pdf_baytlari)
@@ -471,7 +471,7 @@ def pdf_hesapla(ad, pdf_baytlari, ders, ekstra):
     t0 = time.time()
     if len(pdf_baytlari) > KUCULTME_ESIGI_MB * 1024 * 1024:
         pdf_baytlari = pdf_kucult(pdf_baytlari)
-    cikti, kullanim, kbilgi = api_ile_analiz(pdf_baytlari, ders, ekstra)
+    cikti, kullanim, kbilgi = api_ile_analiz(pdf_baytlari, ders, ekstra, anahtar)
     if cikti is None:
         return {"ad": ad, "hata": hata_aciklamasi(kullanim)}
     calismayi_kaydet(ad, ders, kullanim, time.time() - t0, cikti, kbilgi, ekstra)
@@ -514,10 +514,10 @@ def ilerleme_goster(yer, gecen, tahmin):
     yer.progress(oran, text=metin)
 
 
-def pdf_calistir(i, ad, pdf_baytlari, ders, ekstra, baslama):
+def pdf_calistir(i, ad, pdf_baytlari, ders, ekstra, baslama, anahtar=None):
     """Thread girisi: baslama zamanini kaydeder (sirada bekleyen PDF'te cubuk gosterilmesin), sonra pdf_hesapla."""
     baslama[i] = time.time()
-    return pdf_hesapla(ad, pdf_baytlari, ders, ekstra)
+    return pdf_hesapla(ad, pdf_baytlari, ders, ekstra, anahtar)
 
 
 st.markdown('<div class="kicker">pdf → video</div>', unsafe_allow_html=True)
@@ -543,10 +543,16 @@ with st.container(key="form"):
     with sag:
         pdfler = st.file_uploader(f"PDF dosyaları (en fazla {MAKS_PDF})", type=["pdf"], accept_multiple_files=True)
         st.caption("Çok uzun (yaklaşık 100+ sayfa) PDF'lerde analiz birkaç dakika sürer ve sonuçlar eksik olabilir.")
-    anahtar_hatasi = eslestirme.anahtar_sorunu(eslestirme.anahtari_bul())
+    # The visitor's own key lives only in this browser session; it is never written to disk.
+    # Left empty, the local openai_anahtar.txt / env / secrets fallback is used (local runs).
+    girilen_anahtar = st.text_input(
+        "OpenAI API anahtarınız", type="password", placeholder="sk-...",
+        help="Analiz sizin OpenAI hesabınızdan ücretlendirilir. Anahtar yalnızca bu oturumda kullanılır, hiçbir yere kaydedilmez. "
+             "Anahtar almak için: https://platform.openai.com/api-keys").strip().strip("\"'")
+    anahtar = girilen_anahtar or eslestirme.anahtari_bul()
+    anahtar_hatasi = eslestirme.anahtar_sorunu(anahtar)
     if anahtar_hatasi:
-        st.warning(anahtar_hatasi + " Proje klasöründeki `openai_anahtar.txt` dosyasına OpenAI anahtarınızı yapıştırıp kaydedin, "
-                   "sonra siteyi yeniden başlatın.")
+        st.warning(anahtar_hatasi + " Yukarıdaki kutuya OpenAI API anahtarınızı girin.")
     if not ders:
         st.caption("En az bir ders seçin.")
     if len(pdfler) > MAKS_PDF:
@@ -573,7 +579,7 @@ if calistir:
         baslama, sonuclar = {}, [None] * n
         havuz = cf.ThreadPoolExecutor(max_workers=esanli)
         try:
-            bekleyen = {havuz.submit(pdf_calistir, i, ad, baytlar, ders, ekstra, baslama): i for i, (ad, baytlar) in enumerate(girdiler)}
+            bekleyen = {havuz.submit(pdf_calistir, i, ad, baytlar, ders, ekstra, baslama, anahtar): i for i, (ad, baytlar) in enumerate(girdiler)}
             while bekleyen:
                 bitenler, _ = cf.wait(list(bekleyen), timeout=1.0, return_when=cf.FIRST_COMPLETED)
                 for f in bitenler:

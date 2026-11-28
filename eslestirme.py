@@ -224,14 +224,18 @@ def model_sirasi(anahtar=None):
     elle = ayar_bul("MODEL")
     if elle:
         return [(elle, "elle", None)]
+    import hashlib
+    anahtar = anahtar or anahtari_bul()
+    # Cache per key: on a shared deployment each visitor uses their own key and account.
+    onbellek_adi = hashlib.sha256((anahtar or "").encode()).hexdigest()
     simdi = time.time()
-    onbellek = _model_onbellek.get("sira")
+    onbellek = _model_onbellek.get(onbellek_adi)
     if onbellek and simdi - onbellek[0] < 600:
         return onbellek[1]
     sira = []
     try:
         from openai import OpenAI
-        istemci = OpenAI(api_key=anahtar or anahtari_bul(), timeout=30, max_retries=1,
+        istemci = OpenAI(api_key=anahtar, timeout=30, max_retries=1,
                          default_headers={"Accept-Encoding": "gzip, deflate"})
         for katman, model in model_adaylari([m.id for m in istemci.models.list()]):
             uyari = None if katman == "luna" else (
@@ -242,7 +246,7 @@ def model_sirasi(anahtar=None):
         sira = []
     if not sira:
         sira = [("gpt-6-luna", "luna", None)]
-    _model_onbellek["sira"] = (simdi, sira)
+    _model_onbellek[onbellek_adi] = (simdi, sira)
     return sira
 
 
@@ -586,13 +590,13 @@ def birlestir(kosular):
             "manuel": {u for u, c in oy.items() if n > 1 and c < n}, "kosu": n}
 
 
-def cok_kosu(pdf_yolu, istem, videolar, model="gpt-6-luna", dusunme="medium", hedef=3, sayfa_metinleri=None):
+def cok_kosu(pdf_yolu, istem, videolar, model="gpt-6-luna", dusunme="medium", hedef=3, sayfa_metinleri=None, anahtar=None):
     """PDF'i 'hedef' kez PARALEL calistirir, sonuclari birlestirir (bkz. birlestir). Bir kismi hata verirse kalanlarla devam eder.
     Hepsi hata verirse sys.exit(hata metni). Donus: birlestir() sonucu + 'kullanim' (toplam token) + 'hedef'."""
     import concurrent.futures as cf
 
     def bir(_):
-        return openai_ile_sor(pdf_yolu, istem, model, None, dusunme)
+        return openai_ile_sor(pdf_yolu, istem, model, anahtar, dusunme)
 
     kosular, hatalar = [], []
     with cf.ThreadPoolExecutor(max_workers=hedef) as ex:
